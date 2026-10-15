@@ -26,6 +26,7 @@ import {
     DOWNSAMPLE_CUTOFF_FRACTION,
     getSignalScale,
 } from '@epicurrents/core/util'
+import EdfEncoder from './EdfEncoder'
 import { encodePayload, type EdfEncodePayload } from './encodePayload'
 import { extractSignalModality } from '#util'
 import type { EdfRecordingType } from '#types'
@@ -203,6 +204,10 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
 
     constructor () {
         super('EdfExporter', 'edf', 'Exports a recording as a de-identified EDF file with a metadata sidecar.')
+    }
+
+    get digitalRange (): [number, number] {
+        return [EdfEncoder.DIGITAL_MIN, EdfEncoder.DIGITAL_MAX]
     }
 
     /** Run the pure encode step, off the main thread when an encode worker is available. */
