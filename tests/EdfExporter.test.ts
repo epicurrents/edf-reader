@@ -229,13 +229,38 @@ describe('EdfExporter sidecar templates and the container', () => {
         const text = new TextDecoder().decode(new Uint8Array(result!.edf, total, kib*1024)).replace(/\0+$/, '')
         const footer = JSON.parse(text) as EdfSidecar
         expect(footer.subject.patientId).toBeNull()
-        expect(footer.events[0].codes).toEqual({ 'epicurrents.eeg': 'EEG_ACT_HV' })
-        expect(footer.events[0].text).toBe('')
+        // Only the structure and the codes remain: every typed field and the author are gone.
+        expect(footer.events).toEqual([{
+            background: false,
+            channels: [],
+            class: 'activation',
+            codes: { 'epicurrents.eeg': 'EEG_ACT_HV' },
+            duration: 2,
+            locked: true,
+            priority: 300,
+            start: 1,
+            value: null,
+            visible: false,
+        }])
+        expect(footer.labels).toEqual([{ class: 'evaluation', priority: 300, value: null }])
         // The separate sidecar keeps its own default and still carries the originals.
         expect((JSON.parse(result!.sidecar) as EdfSidecar).subject.patientId).toBe('Jane Doe 1975')
         // The EDF part still decodes as an ordinary recording.
         const { header } = decode(result!.edf)
         expect(header.dataUnitCount).toBe(RECORD_COUNT)
+    })
+
+    test('deidentifySidecar reduces the separate sidecar to structure and codes as well', async () => {
+        const result = await new EdfExporter().encodeResource(
+            makeAnnotatedResource(), { deidentify: true, deidentifySidecar: true }
+        )
+        const sidecar = JSON.parse(result!.sidecar) as EdfSidecar
+        const event = sidecar.events[0] as Record<string, unknown>
+        for (const typed of ['annotator', 'label', 'name', 'text']) {
+            expect(event[typed], typed).toBeUndefined()
+        }
+        expect(event.value).toBeNull()
+        expect(event.codes).toEqual({ 'epicurrents.eeg': 'EEG_ACT_HV' })
     })
 
     test('without embedFooter the file ends with its last data record', async () => {

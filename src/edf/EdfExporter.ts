@@ -40,7 +40,10 @@ const NOT_MAPPED = -1
  * Options controlling an EDF export.
  */
 export type EdfExportOptions = {
-    /** De-identify the EDF file: blank the header's subject fields and strip event and label text. Default true. */
+    /**
+     * De-identify the EDF file: blank the header's subject fields and keep only the structure and codes of events and
+     * labels, dropping every typed field (label, text, value, matching name) and the author. Default true.
+     */
     deidentify?: boolean
     /** De-identify the metadata sidecar as well. Defaults to false, so the sidecar preserves the original metadata. */
     deidentifySidecar?: boolean

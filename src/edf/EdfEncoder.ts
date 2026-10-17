@@ -307,7 +307,7 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
 
     /**
      * Build the serializable sidecar metadata object from the current header and footer state.
-     * @param deidentify - Blank subject identifiers and strip event/label text (structured events/labels are kept).
+     * @param deidentify - Blank subject identifiers and keep only the structure and codes of events and labels.
      */
     #buildSidecarObject (deidentify: boolean): EdfSidecar {
         const events = this.#footer.events || []
@@ -349,9 +349,21 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         })
     }
 
-    /** Remove the free-text and author fields from events or labels, preserving their structural properties. */
+    /**
+     * Reduce events or labels to what a de-identified file may carry: their structure and their codes. Every field a
+     * person can type into goes, the label, the text, the value and the matching name, and the author with them: a
+     * typed string can hold anything, the subject's identity included, while a code is checked against its
+     * vocabulary. An event keeps its timing in `start` and `duration`.
+     */
     #stripAnnotationText<T extends AnnotationTemplate> (items: T[]): T[] {
-        return items.map(item => ({ ...item, annotator: undefined, text: '' }))
+        return items.map(item => ({
+            ...item,
+            annotator: undefined,
+            label: undefined,
+            name: undefined,
+            text: undefined,
+            value: null,
+        }))
     }
 
     #writeFooterBuffer (deidentify = false, removeKeys: string[] = []): ArrayBuffer | null {
@@ -612,8 +624,8 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
     /**
      * Build the sidecar metadata as a JSON string. This is the primary metadata artifact for de-identified exports;
      * it carries the original (or, when de-identified, blanked) subject information, signal descriptions, events and
-     * labels.
-     * @param options - `deidentify` blanks the subject and strips text; `removeMetadataKeys` names keys to leave out.
+     * labels. De-identified, it keeps of the events and labels only their structure and codes.
+     * @param options - `deidentify` blanks the subject and strips annotations; `removeMetadataKeys` keys to omit.
      * @returns The sidecar as a JSON string.
      */
     buildSidecar (options: { deidentify?: boolean, removeMetadataKeys?: string[] } = {}): string {

@@ -60,18 +60,25 @@ describe('EdfEncoder sidecar', () => {
         expect(sidecar.version).toBe('1.0')
     })
 
-    test('de-identified sidecar blanks subject and strips event/label text but keeps structure', () => {
+    test('de-identified sidecar blanks subject and keeps only event/label structure and codes', () => {
         const sidecar = JSON.parse(makeEncoder().buildSidecar({ deidentify: true })) as EdfSidecar
         expect(sidecar.subject.patientId).toBeNull()
         expect(sidecar.subject.recordingId).toBeNull()
         expect(sidecar.subject.recordingDate).toBeNull()
-        // Structured events/labels survive, but their free-text and author fields are cleared.
+        // Structured events/labels survive; every typed field and the author are gone.
         expect(sidecar.events).toHaveLength(1)
         expect(sidecar.events[0].start).toBe(12)
-        expect(sidecar.events[0].text).toBe('')
-        expect(sidecar.events[0].annotator).toBeUndefined()
         expect(sidecar.labels).toHaveLength(1)
-        expect(sidecar.labels[0].text).toBe('')
+        for (const item of [...sidecar.events, ...sidecar.labels] as Record<string, unknown>[]) {
+            for (const typed of ['annotator', 'label', 'name', 'text']) {
+                expect(item[typed], typed).toBeUndefined()
+            }
+            expect(item.value).toBeNull()
+        }
+        const serialized = makeEncoder().buildSidecar({ deidentify: true })
+        for (const typed of ['John Doe', 'Doe Memorial', 'Dr. Smith', 'blink', 'artifact']) {
+            expect(serialized, typed).not.toContain(typed)
+        }
     })
 
     test('interruptions serialize as an array of [start, duration] pairs', () => {
@@ -90,7 +97,7 @@ describe('EdfEncoder sidecar', () => {
         expect(parsed.events[0]).not.toHaveProperty('text')
         expect(parsed.labels[0]).not.toHaveProperty('text')
         expect(parsed.events[0].start).toBe(12)
-        expect(parsed.events[0].value).toBe('blink')
+        expect(parsed.events[0].priority).toBe(400)
         // A numeric key never matches an array index.
         expect(parsed.interruptions).toEqual([[10, 5], [40, 2]])
         expect(parsed.version).toBe('1.0')
@@ -193,7 +200,9 @@ describe('EdfEncoder embedded footer', () => {
         const buffer = await makeContainerEncoder().encode(true, { embedFooter: true, embedFooterDeidentified: true })
         const footer = footerOf(buffer!)
         expect(footer.subject.patientId).toBeNull()
-        expect(footer.events[0].text).toBe('')
+        expect(footer.events[0].text).toBeUndefined()
+        expect(footer.events[0].label).toBeUndefined()
+        expect(footer.events[0].value).toBeNull()
         expect(footer.events[0].codes).toEqual({ 'epicurrents.eeg': 'EEG_ACT_EC' })
     })
 

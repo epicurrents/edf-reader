@@ -47,7 +47,7 @@ export type EdfEncodePayloadChannel = {
  * worker without copying the (potentially large) signal data.
  */
 export type EdfEncodePayload = {
-    /** De-identify the EDF file: blank subject identifiers and strip event/label text. */
+    /** De-identify the EDF file: blank subject identifiers and keep only event and label structure and codes. */
     deidentify: boolean
     /** De-identify the metadata sidecar as well. */
     deidentifySidecar: boolean
