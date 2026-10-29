@@ -54,6 +54,7 @@
   "author": "Sampsa Lohi",
   "license": "Apache-2.0",
   "dependencies": {
+    "@epicurrents/core": "^2.1.0",
     "byte-data": "^19.0.1"
   },
   "devDependencies": {
