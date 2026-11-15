@@ -416,4 +416,25 @@ describe('EdfEncoder header fields', () => {
         const buffer = (await encoder.encode()) as ArrayBuffer
         expect(field(buffer, 256 + 16 + 80, 8)).toBe('V')
     })
+
+    test('a de-identified file carries no transducer text', async () => {
+        const sensor = 'Dr Smith lab 3, cap 12'
+        const plain = (await encoderWith([{ sensor }]).encode()) as ArrayBuffer
+        expect(field(plain, 256 + 16, 80)).toBe(sensor)
+        const deidentified = (await encoderWith([{ sensor }]).encode(true)) as ArrayBuffer
+        expect(field(deidentified, 256 + 16, 80)).toBe('')
+    })
+
+    test('prefiltering is written from the filter values, in a fixed order, and nothing else', async () => {
+        const PREFILTERING = 256 + 16 + 80 + 8 + 4*8
+        const written = async (prefiltering: unknown) => {
+            const encoder = encoderWith([{ prefiltering } as never])
+            return field((await encoder.encode(true)) as ArrayBuffer, PREFILTERING, 80)
+        }
+        expect(await written({ highpass: 0.53, lowpass: 70, notch: 50 })).toBe('HP:0.53Hz LP:70Hz N:50Hz')
+        expect(await written({ highpass: null, lowpass: 35, notch: null })).toBe('LP:35Hz')
+        // A filter that is zero, not a number or not finite is no filter, and is left out.
+        expect(await written({ highpass: 0, lowpass: Number.NaN, notch: Number.POSITIVE_INFINITY })).toBe('')
+        expect(await written({ highpass: 'Jane Doe', lowpass: 70, notch: null })).toBe('LP:70Hz')
+    })
 })

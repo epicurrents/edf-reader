@@ -480,8 +480,9 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         // not subject-identifying information, and montages match on them, so they are preserved even when
         // de-identifying.
         writeFieldPerSignal(16, signal => signal.label)
-        // Write the transducer names. Like labels, transducer types are technical metadata and are preserved.
-        writeFieldPerSignal(80, signal => signal.sensor)
+        // Write the transducer names. The field is 80 bytes of whatever the source system or its operator typed, so a
+        // de-identified file carries it blank.
+        writeFieldPerSignal(80, signal => (deidentify ? '' : signal.sensor))
         // Write the physical units.
         writeFieldPerSignal(8, signal => signal.physicalUnit)
         // Write the physical minimum and maximum values.
@@ -490,18 +491,24 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         // Write the digital minimum and maximum values.
         writeFieldPerSignal(8, () => `${EdfEncoder.DIGITAL_MIN}`)
         writeFieldPerSignal(8, () => `${EdfEncoder.DIGITAL_MAX}`)
-        // Write prefiltering information.
+        // Write prefiltering information, from the parsed filter values only and in a fixed order, so nothing of the
+        // source's own wording of the field is carried over. A filter that is absent, zero or not a number is left
+        // out.
         writeFieldPerSignal(80, signal => {
             const prefiltering = []
-            if (signal.prefiltering) {
-                if (signal.prefiltering.highpass !== null) {
-                    prefiltering.push(`HP:${signal.prefiltering.highpass}Hz`)
+            const filters = signal.prefiltering
+            const isSet = (value: number | null | undefined): value is number => {
+                return typeof value === 'number' && Number.isFinite(value) && value > 0
+            }
+            if (filters) {
+                if (isSet(filters.highpass)) {
+                    prefiltering.push(`HP:${filters.highpass}Hz`)
                 }
-                if (signal.prefiltering.lowpass !== null) {
-                    prefiltering.push(`LP:${signal.prefiltering.lowpass}Hz`)
+                if (isSet(filters.lowpass)) {
+                    prefiltering.push(`LP:${filters.lowpass}Hz`)
                 }
-                if (signal.prefiltering.notch !== null) {
-                    prefiltering.push(`N:${signal.prefiltering.notch}Hz`)
+                if (isSet(filters.notch)) {
+                    prefiltering.push(`N:${filters.notch}Hz`)
                 }
             }
             return prefiltering.join(' ')
