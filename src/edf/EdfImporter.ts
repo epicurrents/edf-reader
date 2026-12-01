@@ -38,7 +38,10 @@ export default class EdfImporter extends GenericStudyImporter implements SignalS
         ]
         super(SCOPE, [], fileTypeAssocs)
         this._useSAB = useSAB
-        this._getWorkerSubstitute = () => new EdfWorkerSubstitute()
+    }
+
+    protected override _getWorkerSubstitute (): Worker {
+        return new EdfWorkerSubstitute()
     }
 
     protected _readSignalInfo (source: ArrayBuffer, config?: ConfigReadSignals) {
