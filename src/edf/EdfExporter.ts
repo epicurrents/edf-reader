@@ -213,6 +213,19 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
         return [EdfEncoder.DIGITAL_MIN, EdfEncoder.DIGITAL_MAX]
     }
 
+    /** Trigger a browser download of the given data on the main thread. */
+    protected _download (data: BlobPart, fileName: string, mimeType: string) {
+        const blob = new Blob([data], { type: mimeType })
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = fileName
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        URL.revokeObjectURL(url)
+    }
+
     /** Run the pure encode step, off the main thread when an encode worker is available. */
     protected async _encode (payload: EdfEncodePayload): Promise<EdfExportResult | null> {
         const worker = this._getWorker?.() || null
@@ -250,31 +263,6 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
             const transfer = [...new Set(payload.signals.map(signal => signal.buffer))]
             worker.postMessage({ action: 'encode', rn, payload }, transfer)
         })
-    }
-
-    /** Resolve the currently active biosignal resource from the application runtime, or null if none is available. */
-    protected _getActiveResource (): BiosignalResource | null {
-        const runtime = (window as unknown as {
-            __EPICURRENTS__?: { RUNTIME?: { APP?: { activeDataset?: { activeResources?: unknown[] } } } }
-        }).__EPICURRENTS__?.RUNTIME
-        const resources = runtime?.APP?.activeDataset?.activeResources || []
-        const resource = resources.find(
-            r => typeof (r as { getAllRawSignals?: unknown }).getAllRawSignals === 'function'
-        )
-        return (resource as BiosignalResource) || null
-    }
-
-    /** Trigger a browser download of the given data on the main thread. */
-    protected _download (data: BlobPart, fileName: string, mimeType: string) {
-        const blob = new Blob([data], { type: mimeType })
-        const url = URL.createObjectURL(blob)
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = fileName
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
-        URL.revokeObjectURL(url)
     }
 
     /**
@@ -444,24 +432,16 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
         }
     }
 
-    /**
-     * Encode the given resource into a de-identified EDF file and a metadata sidecar. This is the format-agnostic core
-     * of the exporter: it reads physical signals and metadata from the decoded resource, so it works regardless of the
-     * source file format. The encoding step itself is delegated to {@link encodePayload}, which can also run in a
-     * worker.
-     * @param resource - The decoded biosignal resource to encode.
-     * @param options - Export options.
-     * @returns The EDF bytes and sidecar JSON, or null if encoding failed.
-     */
-    async encodeResource (
-        resource: BiosignalResource,
-        options: EdfExportOptions = {}
-    ): Promise<EdfExportResult | null> {
-        const payload = await this._gatherPayload(resource, options)
-        if (!payload) {
-            return null
-        }
-        return this._encode(payload)
+    /** Resolve the currently active biosignal resource from the application runtime, or null if none is available. */
+    protected _getActiveResource (): BiosignalResource | null {
+        const runtime = (window as unknown as {
+            __EPICURRENTS__?: { RUNTIME?: { APP?: { activeDataset?: { activeResources?: unknown[] } } } }
+        }).__EPICURRENTS__?.RUNTIME
+        const resources = runtime?.APP?.activeDataset?.activeResources || []
+        const resource = resources.find(
+            r => typeof (r as { getAllRawSignals?: unknown }).getAllRawSignals === 'function'
+        )
+        return (resource as BiosignalResource) || null
     }
 
     /**
@@ -488,18 +468,23 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
     }
 
     /**
-     * Provide a factory for an encode worker. When set, the heavy encoding step runs off the main thread and the
-     * finished EDF bytes are transferred back for download. Pass null to encode on the main thread.
-     * @param getWorker - Factory returning a worker (or null to disable).
+     * Encode the given resource into a de-identified EDF file and a metadata sidecar. This is the format-agnostic core
+     * of the exporter: it reads physical signals and metadata from the decoded resource, so it works regardless of the
+     * source file format. The encoding step itself is delegated to {@link encodePayload}, which can also run in a
+     * worker.
+     * @param resource - The decoded biosignal resource to encode.
+     * @param options - Export options.
+     * @returns The EDF bytes and sidecar JSON, or null if encoding failed.
      */
-    setWorkerOverride (getWorker: (() => Worker | null) | null) {
-        this._getWorker = getWorker
-    }
-
-    exportStudyToDataset (_dataset: MediaDataset, _path: string): Promise<void> {
-        // Batch export to a dataset (with optional embedded footer) is a later addition.
-        Log.error(`Exporting an EDF study directly to a dataset is not yet supported.`, SCOPE)
-        return Promise.resolve()
+    async encodeResource (
+        resource: BiosignalResource,
+        options: EdfExportOptions = {}
+    ): Promise<EdfExportResult | null> {
+        const payload = await this._gatherPayload(resource, options)
+        if (!payload) {
+            return null
+        }
+        return this._encode(payload)
     }
 
     /**
@@ -523,6 +508,12 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
         return { ...result, fileName: (resource.name || 'recording').replace(/\.[^.]+$/, '') }
     }
 
+    exportStudyToDataset (_dataset: MediaDataset, _path: string): Promise<void> {
+        // Batch export to a dataset (with optional embedded footer) is a later addition.
+        Log.error(`Exporting an EDF study directly to a dataset is not yet supported.`, SCOPE)
+        return Promise.resolve()
+    }
+
     /**
      * Export the active biosignal resource as a de-identified EDF file, and download the metadata sidecar alongside it.
      * A one-shot download of both artifacts; hosts that want a staged flow should use {@link exportActiveResource}.
@@ -535,5 +526,14 @@ export default class EdfExporter extends GenericStudyExporter implements FileFor
         }
         this._download(result.edf, `${result.fileName}.edf`, 'application/octet-stream')
         this._download(result.sidecar, `${result.fileName}.edf.json`, 'application/json')
+    }
+
+    /**
+     * Provide a factory for an encode worker. When set, the heavy encoding step runs off the main thread and the
+     * finished EDF bytes are transferred back for download. Pass null to encode on the main thread.
+     * @param getWorker - Factory returning a worker (or null to disable).
+     */
+    setWorkerOverride (getWorker: (() => Worker | null) | null) {
+        this._getWorker = getWorker
     }
 }

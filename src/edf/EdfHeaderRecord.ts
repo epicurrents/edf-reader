@@ -101,32 +101,6 @@ export default class EdfHeaderRecord extends GenericBiosignalHeader {
     }
 
     /**
-    * Get the physical maximum for a given signal.
-    * @param index - Index of the signal.
-    * @returns The physical signal max, null if signal index is out of range.
-    */
-    getSignalPhysicalMax (index: number): number | null {
-        if (index < 0 || index >= this._header.signalInfo.length) {
-            Log.warn(`Signal index ${index} is out of range, cannot return physical maximum.`, SCOPE)
-            return null
-        }
-        return this._header.signalInfo[index].physicalMaximum
-    }
-
-    /**
-    * Get the physical minimum for a given signal.
-    * @param index - Index of the signal.
-    * @returns The physical signal min, null if signal index is out of range.
-    */
-    getSignalPhysicalMin (index: number): number | null {
-        if (index < 0 || index >= this._header.signalInfo.length) {
-            Log.warn(`Signal index ${index} is out of range, cannot return physical minimum.`, SCOPE)
-            return null
-        }
-        return this._header.signalInfo[index].physicalMinimum
-    }
-
-    /**
     * Get the physical (scaled) signal at a given index and record.
     * @param index - Index of the signal.
     * @param record - Index of the record.
@@ -257,6 +231,32 @@ export default class EdfHeaderRecord extends GenericBiosignalHeader {
             return null
         }
         return this._header.signalInfo[index].digitalMinimum
+    }
+
+    /**
+    * Get the physical maximum for a given signal.
+    * @param index - Index of the signal.
+    * @returns The physical signal max, null if signal index is out of range.
+    */
+    getSignalPhysicalMax (index: number): number | null {
+        if (index < 0 || index >= this._header.signalInfo.length) {
+            Log.warn(`Signal index ${index} is out of range, cannot return physical maximum.`, SCOPE)
+            return null
+        }
+        return this._header.signalInfo[index].physicalMaximum
+    }
+
+    /**
+    * Get the physical minimum for a given signal.
+    * @param index - Index of the signal.
+    * @returns The physical signal min, null if signal index is out of range.
+    */
+    getSignalPhysicalMin (index: number): number | null {
+        if (index < 0 || index >= this._header.signalInfo.length) {
+            Log.warn(`Signal index ${index} is out of range, cannot return physical minimum.`, SCOPE)
+            return null
+        }
+        return this._header.signalInfo[index].physicalMinimum
     }
 
     /**

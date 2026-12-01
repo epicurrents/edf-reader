@@ -27,14 +27,14 @@ export default class EdfWriter extends GenericSignalWriter implements SignalData
         super.setBiosignalHeader(header)
     }
 
-    setInterruptions (interruptions: SignalInterruptionMap): void {
-        this._encoder.setInterruptions(interruptions)
-        super.setInterruptions(interruptions)
-    }
-
     setFileTypeHeader (header: unknown): void {
         this._encoder.setEdfHeader(header as EdfHeader)
         super.setFileTypeHeader(header)
+    }
+
+    setInterruptions (interruptions: SignalInterruptionMap): void {
+        this._encoder.setInterruptions(interruptions)
+        super.setInterruptions(interruptions)
     }
 
     setSourceArrayBuffer (buffer: ArrayBuffer): void {

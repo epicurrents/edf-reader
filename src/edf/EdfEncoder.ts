@@ -30,6 +30,51 @@ const SCOPE = 'EdfEncoder'
 const SIDECAR_VERSION = '1.0'
 
 export default class EdfEncoder extends GenericAsset implements SignalDataEncoder {
+    /** Maximum value of a signed 16-bit integer. */
+    static readonly DIGITAL_MAX = 32767
+    /** Minimum value of a signed 16-bit integer. */
+    static readonly DIGITAL_MIN = -32768
+    /** ASCII code for the empty space to use to pad header fields. */
+    static readonly EMPTY_SPACE = 32
+    /** The most 32-bit words one `crypto.getRandomValues` call fills; it refuses a request over 65536 bytes. */
+    static readonly RANDOM_WORDS_PER_CALL = 16384
+    /** Byte width of one encoded sample; an `Int16` is two bytes. */
+    static readonly SAMPLE_SIZE = 2
+    /** TAL field delimiter code. */
+    static readonly TAL_DELIMITER = 20
+    // TAL code for separating start time from duration is 21, but it's not supported by this encoder.
+
+    /**
+     * Fill `count` 32-bit words from the platform's cryptographic source, in as many calls as its per-call limit needs.
+     * @param count - Number of words to fill.
+     */
+    static randomWords (count: number): Uint32Array {
+        const words = new Uint32Array(count)
+        for (let start = 0; start < count; start += EdfEncoder.RANDOM_WORDS_PER_CALL) {
+            crypto.getRandomValues(words.subarray(start, Math.min(count, start + EdfEncoder.RANDOM_WORDS_PER_CALL)))
+        }
+        return words
+    }
+
+    /**
+     * Write `text` into a fixed-width header field, space-padded and truncated to `width`.
+     *
+     * A character outside printable ASCII is written as a space. The format's fields are ASCII, and `setUint8` stores
+     * the low byte of a code point, so a `µ` or an accented name would otherwise be written as an unrelated byte.
+     * @param view - View over the header buffer.
+     * @param offset - Byte offset the field starts at.
+     * @param width - Width of the field in bytes.
+     * @param text - Text to write.
+     * @returns The byte offset just past the field.
+     */
+    static writeAsciiField (view: DataView, offset: number, width: number, text: string): number {
+        for (let i = 0; i < width; i++) {
+            const code = text.charCodeAt(i)
+            view.setUint8(offset + i, code >= 32 && code <= 126 ? code : EdfEncoder.EMPTY_SPACE)
+        }
+        return offset + width
+    }
+
     /** Free-form annotations. Deliberately excluded from the sidecar; retained only for possible future use. */
     #annotations: AnnotationTemplate[] = []
     /** Buffers that are ready to be written into the EDF file. */
@@ -63,19 +108,6 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
     #recordingType: EdfRecordingType
     /** List of signal indices (in EDF header) that should be included. Empty array means to include all. */
     #signalsToInclude = [] as number[]
-    /** Maximum value of a signed 16-bit integer. */
-    static readonly DIGITAL_MAX = 32767
-    /** Minimum value of a signed 16-bit integer. */
-    static readonly DIGITAL_MIN = -32768
-    /** ASCII code for the empty space to use to pad header fields. */
-    static readonly EMPTY_SPACE = 32
-    /** The most 32-bit words one `crypto.getRandomValues` call fills; it refuses a request over 65536 bytes. */
-    static readonly RANDOM_WORDS_PER_CALL = 16384
-    /** Byte width of one encoded sample; an `Int16` is two bytes. */
-    static readonly SAMPLE_SIZE = 2
-    /** TAL field delimiter code. */
-    static readonly TAL_DELIMITER = 20
-    // TAL code for separating start time from duration is 21, but it's not supported by this encoder.
 
     /**
      * Physical amplitude ranges for encoded signals as [minimum, maximum] in the physical unit of the signal.
@@ -90,36 +122,6 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         ['ekg', [-50000, 50000]],
         ['eog', [-5000, 5000]],
     ])
-    /**
-     * Fill `count` 32-bit words from the platform's cryptographic source, in as many calls as its per-call limit needs.
-     * @param count - Number of words to fill.
-     */
-    static randomWords (count: number): Uint32Array {
-        const words = new Uint32Array(count)
-        for (let start = 0; start < count; start += EdfEncoder.RANDOM_WORDS_PER_CALL) {
-            crypto.getRandomValues(words.subarray(start, Math.min(count, start + EdfEncoder.RANDOM_WORDS_PER_CALL)))
-        }
-        return words
-    }
-
-    /**
-     * Write `text` into a fixed-width header field, space-padded and truncated to `width`.
-     *
-     * A character outside printable ASCII is written as a space. The format's fields are ASCII, and `setUint8` stores
-     * the low byte of a code point, so a `µ` or an accented name would otherwise be written as an unrelated byte.
-     * @param view - View over the header buffer.
-     * @param offset - Byte offset the field starts at.
-     * @param width - Width of the field in bytes.
-     * @param text - Text to write.
-     * @returns The byte offset just past the field.
-     */
-    static writeAsciiField (view: DataView, offset: number, width: number, text: string): number {
-        for (let i = 0; i < width; i++) {
-            const code = text.charCodeAt(i)
-            view.setUint8(offset + i, code >= 32 && code <= 126 ? code : EdfEncoder.EMPTY_SPACE)
-        }
-        return offset + width
-    }
 
     constructor (recordingType: EdfRecordingType, dataEncoding: TypedNumberArrayConstructor = Int16Array) {
         super('edf-encoder', 'writer')
@@ -161,6 +163,43 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
     }
 
     /**
+     * Build the serializable sidecar metadata object from the current header and footer state.
+     * @param deidentify - Blank subject identifiers and keep only the structure and codes of events and labels.
+     */
+    #buildSidecarObject (deidentify: boolean): EdfSidecar {
+        const events = this.#footer.events || []
+        const labels = this.#footer.labels || []
+        return {
+            channels: this.#footer.channels,
+            events: deidentify ? this.#stripAnnotationText(events) : events,
+            interruptions: this.#serializeInterruptions(this.#footer.interruptions),
+            labels: deidentify ? this.#stripAnnotationText(labels) : labels,
+            modality: this.#recordingType,
+            subject: deidentify
+                ? { patientId: null, recordingDate: null, recordingId: null }
+                : {
+                    patientId: this.#header?.patientId ?? null,
+                    recordingDate: this.#footer.recordingDate,
+                    recordingId: this.#header?.recordingId ?? null,
+                },
+            version: SIDECAR_VERSION,
+        }
+    }
+
+    /** A header with nothing in it, to return where a caller asked for one that cannot be built. */
+    #emptyHeader (): BiosignalHeaderRecord {
+        return new GenericBiosignalHeader('edf', '', '', 0, 1, 0, 0, [])
+    }
+
+    #getPhysicalRangeFor (index: number, signal: BiosignalHeaderSignal): [number, number] {
+        // Try to get the physical range for the signal based on its index.
+        const range = this.amplitudeRanges.get(index)
+                      || this.amplitudeRanges.get(signal.modality)
+                      || [0, 1] // Default range if not found.
+        return range
+    }
+
+    /**
      * Render a number into the eight ASCII characters an EDF numeric header field holds.
      *
      * The plain decimal is used whenever it fits. Otherwise it is rounded to as many decimal places as fit, and a
@@ -199,17 +238,41 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         return '0'
     }
 
-    /** A header with nothing in it, to return where a caller asked for one that cannot be built. */
-    #emptyHeader (): BiosignalHeaderRecord {
-        return new GenericBiosignalHeader('edf', '', '', 0, 1, 0, 0, [])
+    /** Convert the interruption map into a JSON-serializable array of `[start, duration]` pairs. */
+    #serializeInterruptions (interruptions: SignalInterruptionMap): [number, number][] {
+        return Array.from(interruptions.entries(), ([start, duration]): [number, number] => [start, duration])
     }
 
-    #getPhysicalRangeFor (index: number, signal: BiosignalHeaderSignal): [number, number] {
-        // Try to get the physical range for the signal based on its index.
-        const range = this.amplitudeRanges.get(index)
-                      || this.amplitudeRanges.get(signal.modality)
-                      || [0, 1] // Default range if not found.
-        return range
+    /**
+     * Serialize the sidecar object, leaving out every property named in `removeKeys` at any depth. Array indices are
+     * never matched, so a key that happens to be numeric removes object properties only.
+     */
+    #serializeSidecar (deidentify: boolean, removeKeys: string[]): string {
+        const sidecar = this.#buildSidecarObject(deidentify)
+        if (!removeKeys.length) {
+            return JSON.stringify(sidecar)
+        }
+        const remove = new Set(removeKeys)
+        return JSON.stringify(sidecar, function (this: unknown, key: string, value: unknown) {
+            return key && !Array.isArray(this) && remove.has(key) ? undefined : value
+        })
+    }
+
+    /**
+     * Reduce events or labels to what a de-identified file may carry: their structure and their codes. Every field a
+     * person can type into goes, the label, the text, the value and the matching name, and the author with them: a
+     * typed string can hold anything, the subject's identity included, while a code is checked against its
+     * vocabulary. An event keeps its timing in `start` and `duration`.
+     */
+    #stripAnnotationText<T extends AnnotationTemplate> (items: T[]): T[] {
+        return items.map(item => ({
+            ...item,
+            annotator: undefined,
+            label: undefined,
+            name: undefined,
+            text: undefined,
+            value: null,
+        }))
     }
 
     #updateEdfHeader (header?: Partial<EdfHeader>) {
@@ -303,67 +366,6 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         )
         // Update the footer based on the header.
         this.#updateFooter()
-    }
-
-    /**
-     * Build the serializable sidecar metadata object from the current header and footer state.
-     * @param deidentify - Blank subject identifiers and keep only the structure and codes of events and labels.
-     */
-    #buildSidecarObject (deidentify: boolean): EdfSidecar {
-        const events = this.#footer.events || []
-        const labels = this.#footer.labels || []
-        return {
-            channels: this.#footer.channels,
-            events: deidentify ? this.#stripAnnotationText(events) : events,
-            interruptions: this.#serializeInterruptions(this.#footer.interruptions),
-            labels: deidentify ? this.#stripAnnotationText(labels) : labels,
-            modality: this.#recordingType,
-            subject: deidentify
-                ? { patientId: null, recordingDate: null, recordingId: null }
-                : {
-                    patientId: this.#header?.patientId ?? null,
-                    recordingDate: this.#footer.recordingDate,
-                    recordingId: this.#header?.recordingId ?? null,
-                },
-            version: SIDECAR_VERSION,
-        }
-    }
-
-    /** Convert the interruption map into a JSON-serializable array of `[start, duration]` pairs. */
-    #serializeInterruptions (interruptions: SignalInterruptionMap): [number, number][] {
-        return Array.from(interruptions.entries(), ([start, duration]): [number, number] => [start, duration])
-    }
-
-    /**
-     * Serialize the sidecar object, leaving out every property named in `removeKeys` at any depth. Array indices are
-     * never matched, so a key that happens to be numeric removes object properties only.
-     */
-    #serializeSidecar (deidentify: boolean, removeKeys: string[]): string {
-        const sidecar = this.#buildSidecarObject(deidentify)
-        if (!removeKeys.length) {
-            return JSON.stringify(sidecar)
-        }
-        const remove = new Set(removeKeys)
-        return JSON.stringify(sidecar, function (this: unknown, key: string, value: unknown) {
-            return key && !Array.isArray(this) && remove.has(key) ? undefined : value
-        })
-    }
-
-    /**
-     * Reduce events or labels to what a de-identified file may carry: their structure and their codes. Every field a
-     * person can type into goes, the label, the text, the value and the matching name, and the author with them: a
-     * typed string can hold anything, the subject's identity included, while a code is checked against its
-     * vocabulary. An event keeps its timing in `start` and `duration`.
-     */
-    #stripAnnotationText<T extends AnnotationTemplate> (items: T[]): T[] {
-        return items.map(item => ({
-            ...item,
-            annotator: undefined,
-            label: undefined,
-            name: undefined,
-            text: undefined,
-            value: null,
-        }))
     }
 
     #writeFooterBuffer (deidentify = false, removeKeys: string[] = []): ArrayBuffer | null {
@@ -749,30 +751,6 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         this.#annotations = annotations
     }
 
-    setInterruptions (interruptions: SignalInterruptionMap) {
-        if (this.#locked) {
-            Log.error(`Cannot set interruptions, header properties are locked.`, SCOPE)
-            return
-        }
-        this.#footer.interruptions = interruptions
-    }
-
-    setEdfSignals (signals: Int16Array[]) {
-        if (this.#locked) {
-            Log.error(`Cannot set digital signals, header properties are locked.`, SCOPE)
-            return
-        }
-        this.#digitalSignals = [...signals]
-    }
-
-    setEdfSignalBuffer (signalBuffer: Int16Array) {
-        if (this.#locked) {
-            Log.error(`Cannot set digital signals, header properties are locked.`, SCOPE)
-            return
-        }
-        this.#edfSignalBuffer = signalBuffer
-    }
-
     setEdfHeader (header: EdfHeader) {
         if (this.#locked) {
             Log.error(`Cannot set EDF header, header properties are locked.`, SCOPE)
@@ -784,6 +762,31 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
             return
         }
         this.#updateEdfHeader(header)
+    }
+
+    setEdfSignalBuffer (signalBuffer: Int16Array) {
+        if (this.#locked) {
+            Log.error(`Cannot set digital signals, header properties are locked.`, SCOPE)
+            return
+        }
+        this.#edfSignalBuffer = signalBuffer
+    }
+
+    setEdfSignals (signals: Int16Array[]) {
+        if (this.#locked) {
+            Log.error(`Cannot set digital signals, header properties are locked.`, SCOPE)
+            return
+        }
+        this.#digitalSignals = [...signals]
+    }
+
+    setFooter (footer: Partial<EdfFooter>) {
+        if (this.#locked) {
+            Log.error(`Cannot set footer, header properties are locked.`, SCOPE)
+            return
+        }
+        // Update the footer properties with the given properties.
+        this.#updateFooter(footer)
     }
 
     setHeader (properties?: Partial<BiosignalHeaderRecord>): BiosignalHeaderRecord {
@@ -804,21 +807,12 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
         return this.#header!
     }
 
-    setFooter (footer: Partial<EdfFooter>) {
+    setInterruptions (interruptions: SignalInterruptionMap) {
         if (this.#locked) {
-            Log.error(`Cannot set footer, header properties are locked.`, SCOPE)
+            Log.error(`Cannot set interruptions, header properties are locked.`, SCOPE)
             return
         }
-        // Update the footer properties with the given properties.
-        this.#updateFooter(footer)
-    }
-
-    setSignalsToInclude (signals: number[]) {
-        if (this.#locked) {
-            Log.error(`Cannot set included signals, header properties are locked.`, SCOPE)
-            return
-        }
-        this.#signalsToInclude = [...signals]
+        this.#footer.interruptions = interruptions
     }
 
     setSignals (signals: Float32Array[]) {
@@ -827,6 +821,14 @@ export default class EdfEncoder extends GenericAsset implements SignalDataEncode
             return
         }
         this.#physicalSignals = [...signals]
+    }
+
+    setSignalsToInclude (signals: number[]) {
+        if (this.#locked) {
+            Log.error(`Cannot set included signals, header properties are locked.`, SCOPE)
+            return
+        }
+        this.#signalsToInclude = [...signals]
     }
 
     updateEdfHeader (properties: Partial<EdfHeader>) {
