@@ -94,7 +94,7 @@ The package contributes three things on top:
 
 ### EdfDecoder
 
-`decodeData(header, buffer, dataOffset, startRecord, range, priorOffset, returnRaw)` → `{ events, interruptions, signals }`, where `signals` is `number[][]` of physical values, or the raw digital equivalent under `returnRaw`. The digital→physical conversion uses the precomputed form `unitsPerBit × (raw + digitalOffset) × scale` rather than recomputing the range ratio per sample. EDF+ TAL records are parsed for events and interruptions inline.
+`decodeData(header, buffer, dataOffset, startRecord, range, priorOffset, returnRaw)` → `{ events, interruptions, signals }`, where `signals` holds one `Float32Array` per signal of physical values, or the raw digital equivalent under `returnRaw`. Each array spans every decoded record and is allocated per call, so the reader takes it over without a copy, which is what the core decoder contract asks of a decoder returning typed arrays. Samples are read as little-endian two's complement straight into those arrays, and one running past the end of the buffer reads as NaN. The digital→physical conversion uses the precomputed form `unitsPerBit × (raw + digitalOffset) × scale` in double precision and rounds once on the store, which is the precision the signal cache holds. EDF+ TAL records are parsed for events and interruptions inline.
 
 **A sample is two bytes in EDF and three in BDF, and that width is load-bearing in two places.** `EdfDecoder` reads it off the data format, and `EdfHeaderRecord` derives `dataUnitSize` from it — the stride `GenericSignalReader` seeks the file by. Hardcoding two there does not corrupt a sample; it lands every read of a BDF file between samples, and nothing in the type system or in a continuous-EDF test can see it.
 

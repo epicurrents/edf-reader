@@ -6,6 +6,8 @@ What the September 2026 audit left open, roughly in the order the work would pay
 
 The worker's `setup-worker` validates through `BaseWorker._validate`, which the published core 2.0.0 does not carry. `^2.0.0` therefore states a version the package does not work against, and the range has to become `^2.1.0` once core publishes that member. The same is true of `csv-reader`, `dicom-reader`, `natus-reader`, `nic-reader` and `wav-reader`, and the builder's roadmap tracks the set; `^2.0.0` is what the package is verified against in the workspace, and the bump belongs to the release rather than to the pass that made it necessary.
 
+The decoder adds a second reason, and a higher floor. It returns its signals as `Float32Array`s, which the core decoder contract admits only from the release that follows 2.4.0; against 2.4.0 and earlier, whose `SignalDataDecoder` types them `number[][]`, the reader's `_decoder` does not type-check, though it runs, since the older reader copies whatever it is given. The peer range moves to that release once it is on the registry.
+
 Validating through the base class rather than the exported utility is what keeps the refusal on the worker's own transport: the utility defaults its reply destination to the global `postMessage`, which is the right destination on a worker thread and no destination at all anywhere else.
 
 ## Open defects

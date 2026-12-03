@@ -8,8 +8,11 @@
  */
 
 import { describe, expect, test } from 'vitest'
+import { getSignalScale } from '@epicurrents/core/util'
+import { unpackArray } from 'byte-data'
 import EdfDecoder from '../src/edf/EdfDecoder'
 import EdfEncoder from '../src/edf/EdfEncoder'
+import type { EdfHeader } from '../src/types'
 import { buildEdf, recordTal, type TestSignal } from './edfFile'
 
 /** A signal whose digital samples run 0, 1, 2 … within each record. */
@@ -125,10 +128,11 @@ describe('EdfDecoder data', () => {
         const header = decoder.decodeHeader()
         const data = decoder.decodeData(header)
         // The physical values are read in the signal's own unit and then scaled to the base unit, so µV become volts.
+        // The values are 32-bit floats, good to about seven significant digits, which at 1e-4 V is ten decimals.
         const scale = 1e-6
         const step = (200/65535)*scale
-        expect(data?.signals[0][0]).toBeCloseTo(-100*scale, 12)
-        expect(data?.signals[0][2]).toBeCloseTo(100*scale, 12)
+        expect(data?.signals[0][0]).toBeCloseTo(-100*scale, 10)
+        expect(data?.signals[0][2]).toBeCloseTo(100*scale, 10)
         // The digital range is asymmetric, so digital zero sits half a step above the physical midpoint rather than
         // on it. Asserting an exact zero here would be asserting a conversion the format does not describe.
         expect(Math.abs(data!.signals[0][1] - step/2)).toBeLessThan(step/1000)
@@ -149,8 +153,8 @@ describe('EdfDecoder data', () => {
         const header = decoder.decodeHeader()
         const data = decoder.decodeData(header)
         expect(data?.signals[0]).toHaveLength(3)
-        expect(data?.signals[0][0]).toBeCloseTo(-100e-6, 12)
-        expect(data?.signals[0][2]).toBeCloseTo(100e-6, 12)
+        expect(data?.signals[0][0]).toBeCloseTo(-100e-6, 10)
+        expect(data?.signals[0][2]).toBeCloseTo(100e-6, 10)
     })
 
     test('signals of different rates are separated from the interleaved records', () => {
@@ -166,6 +170,91 @@ describe('EdfDecoder data', () => {
         const data = decoder.decodeData(header, undefined, -1, 0, undefined, 0, true)
         expect(Array.from(data!.signals[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
         expect(Array.from(data!.signals[1])).toEqual([0, 1, 2, 3, 4, 5])
+    })
+})
+
+describe('EdfDecoder samples against a reference decode', () => {
+    /**
+     * The samples as a general-purpose byte unpacker reads them, converted in double precision and rounded to 32-bit
+     * floats once at the end, which is the precision the signal cache holds them in.
+     */
+    const referenceDecode = (buffer: ArrayBuffer, header: EdfHeader, returnRaw: boolean) => {
+        const bdf = header.dataFormat.startsWith('bdf')
+        const sampleType = { bits: bdf ? 24 : 16, signed: true, fp: false, be: false }
+        const bytesPerSample = bdf ? 3 : 2
+        const bytes = new Uint8Array(buffer)
+        const signals = header.signalInfo.map(() => [] as number[])
+        let offset = header.headerRecordBytes
+        for (let r = 0; r < header.dataRecordCount; r++) {
+            header.signalInfo.forEach((info, i) => {
+                const nBytes = info.sampleCount*bytesPerSample
+                const digital = unpackArray(bytes, sampleType, offset, offset + nBytes)
+                const scale = getSignalScale(info.physicalUnit)
+                signals[i].push(...digital.map(d => returnRaw ? d : info.unitsPerBit*(d + info.digitalOffset)*scale))
+                offset += nBytes
+            })
+        }
+        return signals.map(signal => new Float32Array(signal))
+    }
+
+    /** A deterministic spread of digital samples covering both extremes of the format's range. */
+    const randomRecords = (records: number, samples: number, bits: number, seed: number) => {
+        const max = 2**(bits - 1) - 1
+        let x = seed
+        return Array.from({ length: records }, () => Array.from({ length: samples }, () => {
+            x = (x*1103515245 + 12345) % 2147483648
+            return Math.round((x/2147483648)*(2*max + 1)) - max - 1
+        }))
+    }
+
+    for (const format of ['edf', 'bdf'] as const) {
+        const bits = format === 'bdf' ? 24 : 16
+        const digital: [number, number] = [-(2**(bits - 1)), 2**(bits - 1) - 1]
+        const file = () => buildEdf({
+            format,
+            signals: [
+                { digital, label: 'EEG Fp1', physical: [-3200, 3200], records: randomRecords(5, 256, bits, 1), unit: 'uV' },
+                { digital, label: 'ECG', physical: [-5, 5], records: randomRecords(5, 128, bits, 2), unit: 'mV' },
+                { digital, label: 'Resp', physical: [-1, 1], records: randomRecords(5, 7, bits, 3), unit: 'V' },
+            ],
+        })
+
+        test(`${format.toUpperCase()} physical values match the reference bit for bit`, () => {
+            const buffer = file()
+            const decoder = new EdfDecoder(buffer)
+            const header = decoder.decodeHeader()!
+            expect(decoder.decodeData(header)!.signals).toEqual(referenceDecode(buffer, header, false))
+        })
+
+        test(`${format.toUpperCase()} digital values match the reference bit for bit`, () => {
+            const buffer = file()
+            const decoder = new EdfDecoder(buffer)
+            const header = decoder.decodeHeader()!
+            expect(decoder.decodeData(header, undefined, -1, 0, undefined, 0, true)!.signals)
+                .toEqual(referenceDecode(buffer, header, true))
+        })
+
+        test(`${format.toUpperCase()} samples past the end of a truncated buffer read as NaN, as the reference does`, () => {
+            const full = file()
+            const header = new EdfDecoder(full).decodeHeader()!
+            // Cut the last record off partway, mid-sample.
+            const buffer = full.slice(0, full.byteLength - 301)
+            const decoded = new EdfDecoder(buffer).decodeData(header, buffer, -1, 0, header.dataRecordCount, 0)!
+            const reference = referenceDecode(buffer, header, false)
+            expect(decoded.signals).toEqual(reference)
+            expect(decoded.signals.some(signal => signal.some(Number.isNaN))).toBe(true)
+        })
+    }
+
+    test('each call returns arrays of its own, one per signal', () => {
+        const buffer = buildEdf({ signals: [rampSignal(2, 4), rampSignal(2, 4, { label: 'EEG Fp2' })] })
+        const decoder = new EdfDecoder(buffer)
+        const header = decoder.decodeHeader()!
+        const first = decoder.decodeData(header)!.signals
+        const second = decoder.decodeData(header)!.signals
+        expect(first[0]).toBeInstanceOf(Float32Array)
+        expect(first[0].buffer).not.toBe(first[1].buffer)
+        expect(first[0].buffer).not.toBe(second[0].buffer)
     })
 })
 

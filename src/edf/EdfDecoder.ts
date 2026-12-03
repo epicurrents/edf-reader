@@ -25,7 +25,7 @@ import type {
     SignalInterruptionMap,
 } from '@epicurrents/core/types'
 import { type EdfHeader, type EdfSignalInfo } from '#types'
-import { unpackArray, unpackString } from 'byte-data'
+import { unpackString } from 'byte-data'
 import { Log } from 'scoped-event-log'
 
 const SCOPE = 'EdfDecoder'
@@ -138,13 +138,9 @@ export default class EdfDecoder implements FileDecoder {
             Log.error(`Cannot decode ${format} data: range must be specified if buffer is specified!`, SCOPE)
             return null
         }
-        const sampleType = {
-            bits: this._dataFormat.startsWith('bdf') ? 24 : 16,
-            bytesPerElement: this._dataFormat.startsWith('bdf') ? 3 : 2,
-            signed: true,
-            float: false,
-            be: false,
-        }
+        // Samples are little-endian two's complement integers: 16-bit in EDF, 24-bit in BDF.
+        const sampleBits = this._dataFormat.startsWith('bdf') ? 24 : 16
+        const bytesPerSample = sampleBits/8
         const annotationProto = {
             annotator: null,
             background: false,
@@ -252,14 +248,13 @@ export default class EdfDecoder implements FileDecoder {
             }
             return annotations
         }
-        // The raw signal is the digital signal.
-        const rawSignals = new Array(useHeaders.signalCount) as Array<number>[][]
-        const physicalSignals = new Array(useHeaders.signalCount) as Array<number>[][]
         const nDataRecords = Math.round(range ? range : useHeaders.dataRecordCount)
+        // One array per signal spanning every decoded record, holding either the digital (raw) or the physical values.
+        const signals = new Array(useHeaders.signalCount) as Float32Array[]
         const annotations = [] as AnnotationEventTemplate[]
         const annotationSignals = [] as number[]
         const annoSignalLabel = `${this._dataFormat.substring(0, 3)} annotations`
-        // Allocate elements for signals, marking possible EDF Annotations channels.
+        // Allocate the signals, marking possible EDF Annotations channels.
         for (let i=0; i<useHeaders.signalCount; i++) {
             if (
                 useHeaders.isPlus &&
@@ -267,12 +262,25 @@ export default class EdfDecoder implements FileDecoder {
             ) {
                 annotationSignals.push(i)
             }
-            rawSignals[i] = new Array(nDataRecords) as Array<number>[]
-            physicalSignals[i] = new Array(nDataRecords) as Array<number>[]
+            signals[i] = new Float32Array(nDataRecords*useHeaders.signalInfo[i].sampleCount)
         }
         const interruptions = new Map<number, number>() as SignalInterruptionMap
         // A view over the whole buffer, taken once; the sample reads below are offset into it.
         const dataView = new Uint8Array(dataBuffer)
+        /**
+         * The little-endian two's complement sample at byte `pos`. A sample running past the end of the buffer reads as
+         * NaN rather than as a value assembled from the bytes that are there.
+         */
+        const readSample = (bytes: Uint8Array, pos: number) => {
+            if (pos + bytesPerSample > bytes.length) {
+                return NaN
+            }
+            const value = bytesPerSample === 3
+                          ? bytes[pos] | (bytes[pos + 1] << 8) | (bytes[pos + 2] << 16)
+                          : bytes[pos] | (bytes[pos + 1] << 8)
+            // Shift the sign bit into bit 31 and back to extend it.
+            return (value << (32 - sampleBits)) >> (32 - sampleBits)
+        }
         let startCorrection = 0
         if (dataOffset === -1) {
             dataOffset = useHeaders.headerRecordBytes
@@ -285,7 +293,7 @@ export default class EdfDecoder implements FileDecoder {
             for (let i=0; i<useHeaders.signalCount; i++) {
                 const sigInfo = useHeaders.signalInfo[i]
                 const nSamples = sigInfo.sampleCount
-                const nBytes = nSamples*(sampleType.bytesPerElement)
+                const nBytes = nSamples*bytesPerSample
                 const scale = getSignalScale(sigInfo.physicalUnit)
                 let isAnnotation = false
                 // Process annotation signal differently.
@@ -319,26 +327,21 @@ export default class EdfDecoder implements FileDecoder {
                     }
                     isAnnotation = true
                 }
-                const rawSignal = unpackArray(
-                    dataView,
-                    sampleType,
-                    dataOffset,
-                    dataOffset + nBytes
-                )
+                const signal = signals[i]
+                const recordStart = r*nSamples
                 if (returnRaw) {
-                    rawSignals[i][r] = rawSignal
-                } else {
-                    // Convert digital signal to physical signal.
-                    const physicalSignal = new Array<number>(rawSignal.length).fill(0)
-                    if (!isAnnotation) {
-                        for (let index=0; index<nSamples; index++) {
-                            // The precomputed form of the spec's conversion, which is otherwise the
-                            // digital value's position in the digital range scaled onto the
-                            // physical one; see the EDF specification on converting samples.
-                            physicalSignal[index] = sigInfo.unitsPerBit*(rawSignal[index] + sigInfo.digitalOffset)*scale
-                        }
+                    for (let index=0; index<nSamples; index++) {
+                        signal[recordStart + index] = readSample(dataView, dataOffset + index*bytesPerSample)
                     }
-                    physicalSignals[i][r] = physicalSignal
+                } else if (!isAnnotation) {
+                    // Convert digital signal to physical signal. The annotation channel is left as zeros.
+                    for (let index=0; index<nSamples; index++) {
+                        const digital = readSample(dataView, dataOffset + index*bytesPerSample)
+                        // The precomputed form of the spec's conversion, which is otherwise the
+                        // digital value's position in the digital range scaled onto the
+                        // physical one; see the EDF specification on converting samples.
+                        signal[recordStart + index] = sigInfo.unitsPerBit*(digital + sigInfo.digitalOffset)*scale
+                    }
                 }
                 dataOffset += nBytes
             }
@@ -365,12 +368,10 @@ export default class EdfDecoder implements FileDecoder {
             interruptions,
             this._dataFormat
         )
-        // The records of each channel are concatenated into one signal per channel.
         return {
             events: annotations,
             interruptions: interruptions,
-            signals: returnRaw ? rawSignals.map((sigSet) => { return sigSet.flat() })
-                               : physicalSignals.map((sigSet) => { return sigSet.flat() }),
+            signals: signals,
         }
     }
 
