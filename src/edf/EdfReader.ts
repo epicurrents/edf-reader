@@ -102,6 +102,7 @@ export default class EdfReader extends GenericSignalReader implements SignalStud
             process.continue = false
         }
         this._cacheProcesses.length = 0
+        this._totalRecordingLengthKnown = false
         if (this._fileTypeHeader.discontinuous) {
             // We need to fetch the true file duration from the last data record.
             const filePart = await this._readPartFromFile((this._dataUnitCount - 1)*this._dataUnitDuration, 1)
@@ -127,6 +128,14 @@ export default class EdfReader extends GenericSignalReader implements SignalStud
                 // ends one record later.
                 this._totalRecordingLength = (edfData?.interruptions.get(0) || 0)
                                              + this._fileTypeHeader.dataRecordDuration
+                // The length gives the file's total interruption time only when the last record's own start time
+                // was read: a record without one decodes with no interruption, as if it followed its predecessors
+                // directly. A start time from before the predecessors could have ended is corrupt.
+                const lastStartRead = edfData?.interruptions.has(0) || this._dataUnitCount === 1
+                this._totalRecordingLengthKnown = !!edfData && lastStartRead && !edfData.timingConflict
+                                                  // Allow for rounding in the parsed start time.
+                                                  && this._totalRecordingLength
+                                                     >= header.dataUnitCount*header.dataUnitDuration - 1e-6
             }
         }
         this._totalRecordingLength = Math.max(

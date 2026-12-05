@@ -23,6 +23,7 @@ import type {
     AnnotationEventTemplate,
     FileDecoder,
     SignalInterruptionMap,
+    SignalTimingConflict,
 } from '@epicurrents/core/types'
 import { type EdfHeader, type EdfSignalInfo } from '#types'
 import { unpackString } from 'byte-data'
@@ -88,10 +89,19 @@ export default class EdfDecoder implements FileDecoder {
             Log.error(`Decoding EDF file was aborted because of header decoding error.`, SCOPE)
             return null
         }
-        const data = this.decodeData(header)?.signals
+        const decoded = this.decodeData(header)
+        const data = decoded?.signals
         if (!data) {
             Log.error(`Decoding EDF file was aborted because of data decoding error.`, SCOPE)
             return null
+        }
+        if (decoded?.timingConflict) {
+            const conflict = decoded.timingConflict
+            Log.warn(
+                `${header.dataFormat.toUpperCase()} file has overlapping record starts, file data may be corrupted ` +
+                `(expected start time ${conflict.expectedStart} in data record ${conflict.dataUnit}, ` +
+                `got ${conflict.actualStart}).`,
+            SCOPE)
         }
         return { data: data, header: header }
     }
@@ -282,6 +292,7 @@ export default class EdfDecoder implements FileDecoder {
             return (value << (32 - sampleBits)) >> (32 - sampleBits)
         }
         let startCorrection = 0
+        let timingConflict = undefined as SignalTimingConflict | undefined
         if (dataOffset === -1) {
             dataOffset = useHeaders.headerRecordBytes
         }
@@ -309,12 +320,16 @@ export default class EdfDecoder implements FileDecoder {
                         interruptions.set(dataPos, parsed.recordStart - expectedRecordStart)
                         priorOffset += parsed.recordStart - expectedRecordStart
                     } else if (parsed.recordStart < expectedRecordStart + startCorrection && !equalToPrecision) {
-                        Log.warn(
-                            `${format} file has overlapping record starts, file data may be corrupted ` +
-                            `(expected start time ${expectedRecordStart} in data record ${r + startRecord}, ` +
-                            `got ${parsed.recordStart}).`,
-                        SCOPE)
-                        // Don't repeat the same warning on all consecutive records.
+                        // Report the first overlap only; the caller decides how to tell the user, once per file
+                        // rather than once per decoded part.
+                        if (!timingConflict) {
+                            timingConflict = {
+                                actualStart: parsed.recordStart,
+                                dataUnit: r + startRecord,
+                                expectedStart: expectedRecordStart,
+                            }
+                        }
+                        // Don't flag every record after the overlap, which all start equally early.
                         startCorrection = parsed.recordStart - expectedRecordStart
                     }
                     // Store possible text annotations.
@@ -372,6 +387,7 @@ export default class EdfDecoder implements FileDecoder {
             events: annotations,
             interruptions: interruptions,
             signals: signals,
+            timingConflict: timingConflict,
         }
     }
 

@@ -7,9 +7,10 @@
  * @license    Apache-2.0
  */
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { getSignalScale } from '@epicurrents/core/util'
 import { unpackArray } from 'byte-data'
+import { Log } from 'scoped-event-log'
 import EdfDecoder from '../src/edf/EdfDecoder'
 import EdfEncoder from '../src/edf/EdfEncoder'
 import type { EdfHeader } from '../src/types'
@@ -320,6 +321,54 @@ describe('EdfDecoder annotations', () => {
         const data = decoder.decodeData(header)
         // Four seconds before the second record, and five more before the third.
         expect([...data!.interruptions.entries()]).toEqual([[1, 4], [2, 5]])
+    })
+
+    test('a record starting before the previous one ends is reported to the caller, not logged', () => {
+        // The third record repeats the second one's start time, as some recorders write.
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(1), recordTal(1), recordTal(2)],
+            plus: 'D',
+            signals: [rampSignal(4, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        const warn = vi.spyOn(Log, 'warn')
+        const data = decoder.decodeData(header)
+        expect(data?.timingConflict).toEqual({ actualStart: 1, dataUnit: 2, expectedStart: 2 })
+        expect(data?.interruptions.size).toBe(0)
+        expect(warn).not.toHaveBeenCalled()
+        warn.mockRestore()
+    })
+
+    test('the first overlap in a decoded part is the one reported', () => {
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(0), recordTal(0), recordTal(0)],
+            plus: 'D',
+            signals: [rampSignal(4, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        expect(decoder.decodeData(header)?.timingConflict?.dataUnit).toBe(1)
+    })
+
+    test('records in order report no timing conflict', () => {
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(5), recordTal(11)],
+            plus: 'D',
+            signals: [rampSignal(3, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        expect(decoder.decodeData(header)?.timingConflict).toBeUndefined()
+    })
+
+    test('decoding a whole file still warns of an overlap', () => {
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(1), recordTal(1), recordTal(2)],
+            plus: 'D',
+            signals: [rampSignal(4, 4)],
+        }))
+        const warn = vi.spyOn(Log, 'warn')
+        decoder.decode()
+        expect(warn).toHaveBeenCalledOnce()
+        warn.mockRestore()
     })
 
     test('a continuous file records no interruption, whatever its record timestamps say', () => {

@@ -63,6 +63,32 @@ describe('EdfReader.setupStudy', () => {
         expect(reader.totalLength).toBe(25)
     })
 
+    test('a length read from the last record gives the total interruption time', async () => {
+        const { reader } = await openStudy(buildEdf({
+            annotations: [0, 1, 2, 3, 14, 15, 16, 17, 18, 24].map(onset => recordTal(onset)),
+            plus: 'D',
+            signals: [signal(10)],
+        }))
+        expect((reader as unknown as { _totalRecordingLengthKnown: boolean })._totalRecordingLengthKnown).toBe(true)
+    })
+
+    test('a last record without a start time past its predecessors leaves the total unknown', async () => {
+        // A zero start time on the tenth record decodes as no interruption at all, so the length it gives is only
+        // the data length, which says nothing about the gaps.
+        const { reader } = await openStudy(buildEdf({
+            annotations: [0, 1, 2, 3, 14, 15, 16, 17, 18, 0].map(onset => recordTal(onset)),
+            plus: 'D',
+            signals: [signal(10)],
+        }))
+        expect(reader.totalLength).toBe(10)
+        expect((reader as unknown as { _totalRecordingLengthKnown: boolean })._totalRecordingLengthKnown).toBe(false)
+    })
+
+    test('a continuous recording has no interruption total to infer from', async () => {
+        const { reader } = await openStudy(buildEdf({ signals: [signal(10)] }))
+        expect((reader as unknown as { _totalRecordingLengthKnown: boolean })._totalRecordingLengthKnown).toBe(false)
+    })
+
     test('a source with neither a file nor a URL is refused', async () => {
         const bytes = buildEdf({ signals: [signal(4)] })
         const header = new EdfDecoder(bytes).decodeHeader() as EdfHeader
