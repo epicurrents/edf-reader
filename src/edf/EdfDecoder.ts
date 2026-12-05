@@ -13,7 +13,6 @@
 
 import { GenericAsset } from '@epicurrents/core'
 import {
-    floatsAreEqual,
     getSignalScale,
     NUMERIC_ERROR_VALUE,
     safeObjectFrom ,
@@ -274,6 +273,17 @@ export default class EdfDecoder implements FileDecoder {
             }
             signals[i] = new Float32Array(nDataRecords*useHeaders.signalInfo[i].sampleCount)
         }
+        // A record start within half the shortest sample interval of the expected one counts as on time, since no
+        // sample can be placed more finely, and a start time written with limited decimals stays within it.
+        let maxSampleCount = 0
+        for (let i=0; i<useHeaders.signalCount; i++) {
+            if (!annotationSignals.includes(i)) {
+                maxSampleCount = Math.max(maxSampleCount, useHeaders.signalInfo[i].sampleCount)
+            }
+        }
+        const startTolerance = maxSampleCount > 0 && useHeaders.dataRecordDuration > 0
+                               ? 0.5*useHeaders.dataRecordDuration/maxSampleCount
+                               : 1e-6
         const interruptions = new Map<number, number>() as SignalInterruptionMap
         // A view over the whole buffer, taken once; the sample reads below are offset into it.
         const dataView = new Uint8Array(dataBuffer)
@@ -313,7 +323,7 @@ export default class EdfDecoder implements FileDecoder {
                     const dataPos = (startRecord + r)*useHeaders.dataRecordDuration
                     // Save possible discontinuity in signal data as an interruption.
                     // Avoid floating point precision errors.
-                    const equalToPrecision = floatsAreEqual(parsed.recordStart, expectedRecordStart, 16)
+                    const equalToPrecision = Math.abs(parsed.recordStart - expectedRecordStart) < startTolerance
                     if (useHeaders.discontinuous && parsed.recordStart > expectedRecordStart && !equalToPrecision) {
                         // We must use data time instead of recording time as interruption start position because the
                         // data record timestamp cannot always be trusted.

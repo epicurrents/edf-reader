@@ -371,6 +371,53 @@ describe('EdfDecoder annotations', () => {
         warn.mockRestore()
     })
 
+    test('a short gap hours into the recording is kept', () => {
+        // The file starts 10 000 s into the recording, and a five-second gap opens before the third record.
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(10000), recordTal(10001), recordTal(10007)],
+            plus: 'D',
+            signals: [rampSignal(3, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        const data = decoder.decodeData(header)
+        expect([...data!.interruptions.entries()]).toEqual([[0, 10000], [2, 5]])
+    })
+
+    test('a repeated time stamp hours into the recording is reported', () => {
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(10000), recordTal(10001), recordTal(10001)],
+            plus: 'D',
+            signals: [rampSignal(3, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        expect(decoder.decodeData(header)?.timingConflict).toEqual({
+            actualStart: 10001, dataUnit: 2, expectedStart: 10002,
+        })
+    })
+
+    test('a start time off by less than half a sample interval counts as on time', () => {
+        // Four samples a second put the samples 0.25 s apart, so 0.1 s early or late moves none of them.
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(1.1), recordTal(1.9)],
+            plus: 'D',
+            signals: [rampSignal(3, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        const data = decoder.decodeData(header)
+        expect(data?.interruptions.size).toBe(0)
+        expect(data?.timingConflict).toBeUndefined()
+    })
+
+    test('a start time off by more than half a sample interval is a gap', () => {
+        const decoder = new EdfDecoder(buildEdf({
+            annotations: [recordTal(0), recordTal(1), recordTal(2.25)],
+            plus: 'D',
+            signals: [rampSignal(3, 4)],
+        }))
+        const header = decoder.decodeHeader()
+        expect([...decoder.decodeData(header)!.interruptions.entries()]).toEqual([[2, 0.25]])
+    })
+
     test('a continuous file records no interruption, whatever its record timestamps say', () => {
         const decoder = new EdfDecoder(buildEdf({
             annotations: [recordTal(0), recordTal(1), recordTal(12)],
